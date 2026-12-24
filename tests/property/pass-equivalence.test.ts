@@ -11,7 +11,7 @@ import {
   type IrModule,
 } from '@qforge/compiler';
 import { Statevector, applyInstruction, simulateDense } from '@qforge/simulator';
-import { makeModule, moduleFromSource, randomCircuit } from '@qforge/testing';
+import { makeModule, moduleFromSource, operatorDistance, randomCircuit } from '@qforge/testing';
 import { Prng } from '@qforge/simulator';
 
 /**
@@ -34,8 +34,15 @@ function simulate(module: IrModule): Statevector {
  * Build a random circuit biased towards *cancellable* structure, so the passes
  * actually fire. A uniformly random circuit rarely contains an adjacent
  * inverse pair, which would make the property test vacuous.
+ *
+ * Angles span a few radians; `angleScale` stretches them.
  */
-function cancellableCircuit(qubitCount: number, gateCount: number, seed: number): IrModule {
+function cancellableCircuit(
+  qubitCount: number,
+  gateCount: number,
+  seed: number,
+  angleScale = 1,
+): IrModule {
   const rng = new Prng(seed);
   const instructions: Array<{ opcode: Opcode; qubits: number[]; params: number[] }> = [];
   const oneQubit = [
@@ -72,7 +79,7 @@ function cancellableCircuit(qubitCount: number, gateCount: number, seed: number)
       // Deliberate inverse pair or same-axis rotation run.
       const opcode = rotations[rng.nextInt(rotations.length)]!;
       const qubits = pick(1);
-      const theta = (rng.nextFloat() - 0.5) * 6;
+      const theta = (rng.nextFloat() - 0.5) * 6 * angleScale;
       instructions.push({ opcode, qubits: [...qubits], params: [theta] });
       instructions.push({ opcode, qubits: [...qubits], params: [-theta] });
     } else if (roll < 0.65) {
@@ -84,7 +91,8 @@ function cancellableCircuit(qubitCount: number, gateCount: number, seed: number)
       instructions.push({ opcode, qubits: pick(2), params: [] });
     } else {
       const opcode = rotations[rng.nextInt(rotations.length)]!;
-      instructions.push({ opcode, qubits: pick(1), params: [(rng.nextFloat() - 0.5) * 8] });
+      const theta = (rng.nextFloat() - 0.5) * 8 * angleScale;
+      instructions.push({ opcode, qubits: pick(1), params: [theta] });
     }
   }
 
@@ -132,6 +140,23 @@ describe('passes preserve the operator on random circuits', () => {
         ).toBeLessThan(1e-11);
       }
       // Guard against a vacuous test: the passes must actually be doing work.
+      expect(totalRemoved).toBeGreaterThan(40);
+    },
+  );
+
+  it.each([1e-12, 1e-6, 1e2, 1e4, 1e6, 1e9, 1e12, 1e15])(
+    'circuits with angles scaled by %d survive optimisation unchanged',
+    (angleScale) => {
+      let totalRemoved = 0;
+      for (let seed = 1; seed <= 40; seed++) {
+        const original = cancellableCircuit(3, 40, seed, angleScale);
+        const { module: optimized, report } = optimize(original);
+        totalRemoved += report.instructionsBefore - report.instructionsAfter;
+        expect(
+          operatorDistance(original, optimized),
+          `seed ${seed}: operators diverged`,
+        ).toBeLessThan(1e-11);
+      }
       expect(totalRemoved).toBeGreaterThan(40);
     },
   );

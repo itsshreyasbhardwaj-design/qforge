@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { checkSource, CLI_LIMITS } from '@qforge/language';
+import { operatorDistance } from '@qforge/testing';
 import { lower } from '../ir/lower.js';
 import { gateCount, type IrModule } from '../ir/ir.js';
 import { removeIdentity } from './remove-identity.js';
@@ -7,6 +8,7 @@ import { cancelInversePair, cancelSelfInverse } from './cancel-inverses.js';
 import { mergeRotations } from './merge-rotations.js';
 import { DEFAULT_PASSES, formatOptimizationReport, optimize } from './manager.js';
 import { isIdentityPhase, isIdentityRotation, isMultipleOf } from './numeric.js';
+import type { Pass } from './pass.js';
 
 const irOf = (source: string): IrModule => {
   const frontend = checkSource(source, { limits: CLI_LIMITS });
@@ -36,6 +38,15 @@ describe('numeric predicates', () => {
     expect(isIdentityPhase(0)).toBe(true);
     expect(isIdentityPhase(2 * Math.PI)).toBe(true);
     expect(isIdentityPhase(Math.PI)).toBe(false);
+  });
+
+  it('says no when the angle is too coarse to tell', () => {
+    // The double nearest 4*pi*1e6 is 8.9e-10 rad away from the real multiple.
+    expect(isIdentityRotation(4 * Math.PI * 1e6)).toBe(false);
+    expect(isIdentityRotation(1e12)).toBe(false);
+    expect(isIdentityPhase(-1e13)).toBe(false);
+    expect(isIdentityPhase(Infinity)).toBe(false);
+    expect(isIdentityPhase(NaN)).toBe(false);
   });
 });
 
@@ -217,6 +228,128 @@ describe('merge-rotations', () => {
     expect(
       opcodes(mergeRotations.run(irOf('qubit[2] q; rx(1) q[0]; rx(1) q[1];')).module),
     ).toHaveLength(2);
+  });
+});
+
+/**
+ * The gap between neighbouring doubles grows with the angle: 1e-16 rad near 1,
+ * 1e-4 rad near 1e12. A rewrite that is exact on paper can therefore change the
+ * operator once the angle is large, or the run long. These tests compare the
+ * whole operator before and after, against the dense oracle.
+ */
+describe('angles of every size', () => {
+  /** What the property tests allow a single pass. */
+  const TOLERANCE = 1e-12;
+  const SIZES = [1e1, 1e2, 2e3, 1e6, 1e9, 1e12, 1e13];
+  const GATES = ['rx', 'ry', 'rz', 'p'] as const;
+  type Gate = (typeof GATES)[number];
+
+  const gates = (gate: Gate, angles: readonly number[], qubit: string, prefix = ''): string =>
+    angles.map((angle) => `${prefix}${gate}(${angle}) ${qubit};`).join(' ');
+
+  /**
+   * Everywhere a parameterised gate can sit. The language has no controlled
+   * rotation, so the controlled forms are a classical predicate and the textbook
+   * `R(t) E R(-t) E`: when the control is set, the entangler E reverses the
+   * second rotation, which leaves a turn by 2t instead of the identity.
+   */
+  const SETTINGS: Record<string, (gate: Gate, angles: readonly number[]) => string> = {
+    alone: (gate, angles) => `qubit q; ${gates(gate, angles, 'q')}`,
+    predicated: (gate, angles) => `qubit q; bit c; ${gates(gate, angles, 'q', 'if (c == 1) ')}`,
+    'in a controlled rotation': (gate, angles) => {
+      const entangle = `${gate === 'rx' ? 'cz' : 'cx'} q[0], q[1];`;
+      const reversed = angles.map((angle) => -angle);
+      return `qubit[2] q; ${gates(gate, angles, 'q[1]')} ${entangle} ${gates(gate, reversed, 'q[1]')} ${entangle}`;
+    },
+  };
+  const CASES = GATES.flatMap((gate) =>
+    Object.entries(SETTINGS).map(([setting, source]) => ({ gate, setting, source })),
+  );
+
+  /** Written so that a NaN operator counts as changed. */
+  const changesOperator = (pass: Pass, module: IrModule): boolean =>
+    !(operatorDistance(module, pass.run(module).module) < TOLERANCE);
+
+  it.each(CASES)('remove-identity preserves $gate, $setting', ({ gate, source }) => {
+    const angles = SIZES.flatMap((size) => {
+      const turns = 4 * Math.PI * Math.round(size / (4 * Math.PI));
+      return [
+        size,
+        turns, // The double nearest 4*pi*k.
+        turns + 2 * Math.PI, // -I for a rotation.
+        turns * (1 + 5e-13), // A near miss.
+        turns * (1 + 3 * Number.EPSILON), // Within tolerance, so it must also be close enough.
+      ];
+    }).flatMap((angle) => [angle, -angle]);
+
+    const changed = angles.filter((angle) =>
+      changesOperator(removeIdentity, irOf(source(gate, [angle]))),
+    );
+    expect(changed).toEqual([]);
+  });
+
+  it('remove-identity still drops the full turns a double can resolve', () => {
+    for (let k = 1; k <= 40; k++) {
+      for (const turn of [4 * Math.PI * k, -4 * Math.PI * k]) {
+        const before = irOf(
+          `qubit q; rx(${turn}) q; ry(${turn}) q; rz(${turn}) q; p(${turn / 2}) q;`,
+        );
+        const after = removeIdentity.run(before).module;
+        expect(opcodes(after), `angle ${turn}`).toEqual([]);
+        expect(operatorDistance(before, after), `angle ${turn}`).toBeLessThan(TOLERANCE);
+      }
+    }
+  });
+
+  it('keeps tiny rotations, because a run of them adds up', () => {
+    const before = irOf(`qubit q; ${'rx(1e-12) q; '.repeat(1000)}`);
+    const after = optimize(before).module;
+    expect(after.instructions.map((i) => i.params[0])).toEqual([1e-9]);
+    expect(operatorDistance(before, after)).toBeLessThan(TOLERANCE);
+  });
+
+  it.each(CASES)('merge-rotations preserves $gate, $setting', ({ gate, source }) => {
+    const runs = [
+      ...SIZES.flatMap((size) => [
+        [size, 0.3],
+        [-size, 0.3],
+        [size, -size],
+      ]),
+      [1e308, 1e308], // The sum overflows.
+      Array<number>(1000).fill(1.1), // Each sum rounds, and the errors add up.
+    ];
+
+    const changed = runs.filter((angles) =>
+      changesOperator(mergeRotations, irOf(source(gate, angles))),
+    );
+    const label = (angles: readonly number[]): string =>
+      `${angles.slice(0, 2).join(' + ')} (${angles.length} gates)`;
+    expect(changed.map(label)).toEqual([]);
+  });
+
+  it('merge-rotations charges a run one rounding, however long it is', () => {
+    for (const angle of [0.001, 0.1, 0.3]) {
+      const merged = mergeRotations.run(irOf(`qubit q; ${`rx(${angle}) q; `.repeat(1000)}`));
+      // `1000 * angle` is the exact sum of the run, rounded once.
+      expect(merged.module.instructions.map((i) => i.params[0])).toEqual([1000 * angle]);
+    }
+  });
+
+  it('merge-rotations still cancels opposite angles too large to add to anything else', () => {
+    expect(opcodes(optimize(irOf('qubit q; rx(1e12) q; rx(-1e12) q;')).module)).toEqual([]);
+  });
+
+  it('still removes the residue of decimal angles that cancel', () => {
+    // As doubles, 0.1 + 0.2 - 0.3 is 2.8e-17.
+    const source = 'qubit q; rx(0.1) q; rx(0.2) q; rx(-0.3) q;';
+    expect(opcodes(optimize(irOf(source)).module)).toEqual([]);
+  });
+
+  it('still removes a full turn that was split into equal parts', () => {
+    for (const parts of [3, 7, 49, 100, 400, 1000]) {
+      const source = `qubit q; ${`rz(${(4 * Math.PI) / parts}) q; `.repeat(parts)}`;
+      expect(opcodes(optimize(irOf(source)).module), `${parts} parts`).toEqual([]);
+    }
   });
 });
 

@@ -4,6 +4,19 @@ All notable changes to QForge are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `remove-identity` scaled its tolerance with the angle, so at large angles it
+  deleted gates that are not the identity: `rx(1e12)`, which takes `|0>` to
+  `|1>` with probability 0.10, was removed. The tolerance is now a few units in
+  the last place, and a rotation of 512 rad or more is always kept.
+- `merge-rotations` rounded once per gate, which left a run of 1,000 `rx(0.3)`
+  5.6e-12 rad out and one merge at 1e12 up to 6.1e-5 rad out. A run is now
+  rounded once, and rotations are kept apart when their sum reaches 512 rad.
+  That also stops two angles near the largest double from fusing to infinity.
+
 ## [0.2.0] — 2026-10-22
 
 Classical control, independent validation against Qiskit, and a public landing
