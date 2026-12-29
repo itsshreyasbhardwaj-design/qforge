@@ -130,6 +130,28 @@ identity only by a global phase, so removing it would preserve every probability
 in every circuit. QForge keeps it, and only drops a rotation at multiples of
 `4*pi`. `examples/optimisable.qf` contains both cases side by side.
 
+#### Large angles
+
+`R(a) R(b) = R(a+b)` and "a multiple of `4*pi` is the identity" are exact for
+real numbers. An angle here is a double, and doubles thin out as they grow:
+neighbours are 5.7e-14 rad apart just below 512, and 1.2e-4 rad apart at 1e12.
+Two rules in `passes/numeric.ts` keep that out of the operator:
+
+- **From 512 rad up, nothing is proved.** A rotation that large is never deleted
+  as a full turn, and two rotations are never fused into one that large. Below
+  it, a deleted gate is within 4.5e-13 rad of a whole number of turns.
+- **A run is rounded once.** Fusing carries the rounding error along, so however
+  many gates go in, the fused angle is their exact sum rounded to a double: at
+  most 2.9e-14 rad out.
+
+Keeping a gate is always correct, so a refusal costs only size. Opposite angles
+still cancel at any size, because their sum is exact.
+
+The rules come from a bug. The tolerance used to be 1e-12 _times the angle_,
+which is a full radian at 1e12, so `rx(1e12)` was deleted although it takes
+`|0>` to `|1>` with probability 0.10. The random circuits below could not catch
+it: their angles stayed within a few turns.
+
 #### Adjacency
 
 The legality test the cancellation and merge passes need is "are these two
@@ -174,6 +196,11 @@ before and after. A pass that dropped a `-I` would pass a probability-only check
 and fail here. The suite also asserts that the passes actually removed something,
 that a second run is a no-op, and that nothing is ever rewritten across a
 barrier, measurement or reset.
+
+Angles get their own check. The random circuits are repeated with angles scaled
+by factors from 1e-12 to 1e15, and `passes.test.ts` compares whole operators —
+every column, not just the image of `|0...0>` — for each parameterised gate on
+its own, under a classical predicate, and inside a controlled rotation.
 
 ## Backend
 

@@ -6,6 +6,7 @@ import {
   type IrModule,
 } from '../ir/ir.js';
 import { scanAdjacentPairs } from './adjacency.js';
+import { addAngles, isTooCoarse } from './numeric.js';
 import type { Pass, PassResult } from './pass.js';
 
 /** Gates that form a one-parameter group under addition of their angle. */
@@ -24,9 +25,15 @@ const MERGEABLE: ReadonlySet<Opcode> = new Set<Opcode>([
  * rewrite preserves the operator, and any resulting zero angle is then removed
  * by `remove-identity` on the next round of the pass manager.
  *
- * Floating-point note: `a + b` is a single rounding of the true sum, so the
- * merged gate can differ from the unmerged product by at most one ulp in the
- * angle. The property test allows that tolerance rather than demanding bitwise
+ * Floating-point note: the identity is exact, but `a + b` rounds to the nearest
+ * double. That costs up to half the gap between doubles at the size of the sum,
+ * which is 2.9e-14 rad below 512 rad but 6.1e-5 rad at 1e12. A running sum also
+ * pays it once per gate: 1000 of `rx(0.3)` ended 5.6e-12 rad out. So the pass
+ *
+ *   - keeps both gates when their sum is too coarse (`COARSE_ANGLE`), and
+ *   - carries the rounding error along a run, so the whole run is rounded once.
+ *
+ * The property tests allow for that one rounding rather than demanding bitwise
  * equality.
  */
 export const mergeRotations: Pass = {
@@ -39,6 +46,8 @@ export const mergeRotations: Pass = {
     const instructions: IrInstruction[] = [...module.instructions];
     const remove = new Set<number>();
     const notes: string[] = [];
+    /** What rounding still owes each accumulated angle, by instruction index. */
+    const owed = new Map<number, number>();
 
     scanAdjacentPairs(module.instructions, module.qubitCount, ({ first, second }) => {
       const a = instructions[first]!;
@@ -48,7 +57,11 @@ export const mergeRotations: Pass = {
       // Only fuse rotations that fire under the same circumstances.
       if (!sameCondition(a.condition, b.condition)) return 'none';
 
-      const merged = (a.params[0] ?? 0) + (b.params[0] ?? 0);
+      const sum = addAngles(a.params[0] ?? 0, b.params[0] ?? 0, owed.get(first));
+      const merged = sum.angle;
+      if (isTooCoarse(merged)) return 'none';
+      owed.set(first, sum.owed);
+
       // Rewrite the earlier instruction in place and drop the later one. The
       // `kept-first` verdict keeps `first` as the live instruction on this
       // qubit, so a run of three or more same-axis rotations accumulates into

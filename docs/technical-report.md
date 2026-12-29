@@ -420,11 +420,11 @@ amplitudes rather than combining them.
 
 ### 8.3 Test suite
 
-700 unit tests across 22 files, plus 68 browser tests. The browser suite runs
+739 unit tests across 22 files, plus 68 browser tests. The browser suite runs
 against a desktop viewport and a Pixel 7 in CI, and the same 68 tests also
 pass unmodified on Firefox and WebKit, which are opt-in locally rather than
-in CI. Coverage is 92.8% of statements, 85.27% of
-branches, 96.29% of functions and 94.29% of lines.
+in CI. Coverage is 92.85% of statements, 85.32% of
+branches, 96.32% of functions and 94.32% of lines.
 
 These numbers are reported for completeness and should not be mistaken for the
 correctness argument. Coverage says lines executed, not that the right

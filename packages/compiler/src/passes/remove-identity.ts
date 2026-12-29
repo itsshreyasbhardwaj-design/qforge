@@ -10,7 +10,8 @@ import type { Pass, PassResult } from './pass.js';
  *   - `rx/ry/rz(theta)` where `theta` is a multiple of `4*pi`;
  *   - `p(theta)` where `theta` is a multiple of `2*pi`.
  *
- * See `numeric.ts` for why rotations need `4*pi` rather than `2*pi`.
+ * See `numeric.ts` for why rotations need `4*pi` rather than `2*pi`, and for the
+ * size at which an angle is too coarse to prove anything and its gate is kept.
  */
 export const removeIdentity: Pass = {
   name: 'remove-identity',

@@ -60,6 +60,13 @@ Compilation still runs on the main thread. It is fast — about 27 ms for 10,000
 gates — which is why the instruction cap (20,000) does the work there rather
 than the qubit cap.
 
+## Optimiser
+
+- A rotation of 512 rad or more is never removed as a full turn, and two are not
+  fused into one that large. A double of that size is too coarse to prove a gate
+  is the identity, or to hold a sum without visible error. See "Large angles" in
+  [compiler-design.md](compiler-design.md).
+
 ## OpenQASM 3 backend
 
 QForge emits a **subset** of OpenQASM 3 and does not claim more.

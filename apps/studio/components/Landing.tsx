@@ -77,7 +77,7 @@ const EVIDENCE = [
     label: 'generated OpenQASM 3 files Qiskit reads back to the same circuit',
   },
   {
-    figure: '700',
+    figure: '739',
     label: 'unit tests, plus 68 browser tests on Chromium, Firefox and WebKit',
   },
   { figure: '0', label: 'third-party runtime dependencies in the four core packages' },
